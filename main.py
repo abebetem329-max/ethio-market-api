@@ -1,0 +1,24 @@
+from fastapi import FastAPI, HTTPException
+from database import get_conn
+
+app = FastAPI(title="Ethio Market API")
+
+@app.get("/")
+def read_root():
+    return {"message": "Ethio Market API በትክክል እየሰራ ነው!"}
+
+@app.get("/health/db")
+def check_db():
+    try:
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT table_name 
+                    FROM information_schema.tables 
+                    WHERE table_schema = 'public' 
+                    ORDER BY table_name;
+                """)
+                tables = [row["table_name"] for row in cur.fetchall()]
+        return {"status": "connected", "table_count": len(tables), "tables": tables}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
