@@ -1,4 +1,7 @@
-fastapi
-uvicorn
-psycopg[binary]
-python-dotenv
+fastapi==0.168.4
+passlib==1.9.6
+psycopg==3.3.11
+pydantic==2.14.4
+pydantic_core==2.50.5
+python-jose==3.5.0
+uvicorn==0.58.0

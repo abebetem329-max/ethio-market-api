@@ -1,3 +1,4 @@
+from routers.auth import router as auth_router
 from fastapi import FastAPI, HTTPException
 from database import get_conn
 
@@ -22,3 +23,5 @@ def check_db():
         return {"status": "connected", "table_count": len(tables), "tables": tables}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+app.include_router(auth_router)
