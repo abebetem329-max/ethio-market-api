@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from typing import Optional
 from database import get_conn
-from routers.auth import get_current_user
+from deps import get_current_user
 
 router = APIRouter(tags=["Products"])
 
