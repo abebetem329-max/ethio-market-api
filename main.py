@@ -1,5 +1,7 @@
-from routers.auth import router as auth_router
 from fastapi import FastAPI, HTTPException
+from routers.auth import router as auth_router
+from routers.vendors import router as vendors_router
+from routers.products import router as products_router
 from database import get_conn
 
 app = FastAPI(title="Ethio Market API")
@@ -14,9 +16,9 @@ def check_db():
         with get_conn() as conn:
             with conn.cursor() as cur:
                 cur.execute("""
-                    SELECT table_name 
-                    FROM information_schema.tables 
-                    WHERE table_schema = 'public' 
+                    SELECT table_name
+                    FROM information_schema.tables
+                    WHERE table_schema = 'public'
                     ORDER BY table_name;
                 """)
                 tables = [row["table_name"] for row in cur.fetchall()]
@@ -25,3 +27,5 @@ def check_db():
         raise HTTPException(status_code=500, detail=str(e))
 
 app.include_router(auth_router)
+app.include_router(vendors_router)
+app.include_router(products_router)
