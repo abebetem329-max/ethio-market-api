@@ -21,7 +21,7 @@ def list_categories():
         with conn.cursor() as cur:
             cur.execute("SELECT id, name, slug FROM categories ORDER BY name")
             rows = cur.fetchall()
-    return [{"id": str(r[0]), "name": r[1], "slug": r[2]} for r in rows]
+    return [{"id": str(r["id"]), "name": r["name"], "slug": r["slug"]} for r in rows]
 
 @router.post("/categories", status_code=201)
 def create_category(payload: CategoryCreate, current_user=Depends(get_current_user)):
@@ -43,4 +43,4 @@ def create_category(payload: CategoryCreate, current_user=Depends(get_current_us
         conn.commit()
     if not row:
         raise HTTPException(status_code=409, detail="Category already exists")
-    return {"id": str(row[0]), "name": row[1], "slug": row[2]}
+    return {"id": str(row["id"]), "name": row["name"], "slug": row["slug"]}
