@@ -50,7 +50,9 @@ def _ensure_order_tables(cur):
     cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS user_id TEXT;")
     cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_address TEXT;")
     cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS notes TEXT;")
-    cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS total_etb NUMERIC(12, 2) NOT NULL DEFAULT 0;")
+    cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS total_etb NUMERIC(12, 2) NOT NULL DEFAULT 0;");
+    cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS subtotal NUMERIC(12, 2) NOT NULL DEFAULT 0;");
+    cur.execute("ALTER TABLE orders ALTER COLUMN subtotal SET DEFAULT 0;")
     cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();")
     cur.execute(
         """
@@ -176,7 +178,8 @@ def create_order(payload: OrderCreate, current_user=Depends(get_current_user)):
                     INSERT INTO orders (order_number, user_id, status, subtotal, total_etb, shipping_address, notes)
                     VALUES (%s, %s, 'pending', %s, %s, %s, %s)
                     RETURNING id
-                    """,
+                    """
+                    ,
                     (order_number, user_id, total_etb, total_etb, payload.shipping_address, payload.notes),
                 )
                 order_id = cur.fetchone()["id"]
