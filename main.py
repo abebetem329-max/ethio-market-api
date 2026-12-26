@@ -3,6 +3,7 @@ from routers.auth import router as auth_router
 from routers.vendors import router as vendors_router
 from routers.products import router as products_router
 from database import get_conn
+from routers import orders
 
 app = FastAPI(title="Ethio Market API")
 
