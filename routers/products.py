@@ -63,7 +63,7 @@ def list_products(
             "description": r["description"],
             "price_etb": float(r["price_etb"]),
             "stock_qty": r["stock_qty"],
-            "image_url": r["image_url"],
+            "image_url": r.get("image_url"),
             "is_active": r["is_active"],
         }
         for r in rows
