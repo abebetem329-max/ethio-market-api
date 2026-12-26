@@ -77,7 +77,7 @@ def create_product(payload: ProductCreate, current_user=Depends(get_current_user
 
     with get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT id FROM vendors WHERE owner_id = %s", (user_id,))
+            cur.execute("SELECT id FROM vendors WHERE user_id = %s", (user_id,))
             vendor = cur.fetchone()
             if not vendor:
                 raise HTTPException(status_code=400, detail="Create a vendor profile first")
