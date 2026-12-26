@@ -29,3 +29,5 @@ def check_db():
 app.include_router(auth_router)
 app.include_router(vendors_router)
 app.include_router(products_router)
+
+app.include_router(orders.router)
