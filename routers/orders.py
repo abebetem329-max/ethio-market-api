@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime, timezone
 from typing import List, Optional
 
@@ -169,13 +170,14 @@ def create_order(payload: OrderCreate, current_user=Depends(get_current_user)):
                         }
                     )
 
+                order_number = f"ORD-{uuid.uuid4().hex[:10].upper()}"
                 cur.execute(
                     """
-                    INSERT INTO orders (user_id, status, total_etb, shipping_address, notes)
-                    VALUES (%s, 'pending', %s, %s, %s)
+                    INSERT INTO orders (order_number, user_id, status, total_etb, shipping_address, notes)
+                    VALUES (%s, %s, 'pending', %s, %s, %s)
                     RETURNING id
                     """,
-                    (user_id, total_etb, payload.shipping_address, payload.notes),
+                    (order_number, user_id, total_etb, payload.shipping_address, payload.notes),
                 )
                 order_id = cur.fetchone()["id"]
 
