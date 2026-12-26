@@ -106,7 +106,7 @@ def create_product(payload: ProductCreate, current_user=Depends(get_current_user
         "vendor_id": str(row["vendor_id"]),
         "category_id": str(row["category_id"]) if row["category_id"] else None,
         "title": row["title"],
-        "price_etb": float(row["description"]),
-        "stock_qty": row["price_etb"],
-        "is_active": row["stock_qty"],
+        "price_etb": float(row["price_etb"]),
+        "stock_qty": row["stock_qty"],
+        "is_active": row["is_active"],
     }
