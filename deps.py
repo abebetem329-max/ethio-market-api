@@ -5,7 +5,7 @@ import jwt
 from database import get_conn
 
 security = HTTPBearer()
-SECRET_KEY = os.getenv("JWT_SECRET", os.getenv("SECRET_KEY", "change-me"))
+SECRET_KEY = os.getenv("JWT_SECRET_KEY", "change-this-secret-in-render-env")
 ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 
 def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
