@@ -33,7 +33,7 @@ def list_products(
     q: Optional[str] = Query(default=None),
 ):
     sql = """
-        SELECT id, vendor_id, category_id, title, description, price_etb, stock_qty, image_url, is_active
+        SELECT id, vendor_id, category_id, title, description, price AS price_etb, stock_quantity AS stock_qty, is_active
         FROM products
         WHERE is_active = true
     """
@@ -85,18 +85,20 @@ def create_product(payload: ProductCreate, current_user=Depends(get_current_user
 
             cur.execute(
                 """
-                INSERT INTO products (vendor_id, category_id, title, description, price_etb, stock_qty, image_url)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
-                RETURNING id, vendor_id, category_id, title, price_etb, stock_qty, is_active
+                INSERT INTO products (vendor_id, category_id, sku, slug, title, description, price, currency, stock_quantity)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id, vendor_id, category_id, title, description, price AS price_etb, stock_quantity AS stock_qty, is_active
                 """,
                 (
                     vendor_id,
                     payload.category_id,
+                    f"SKU-{payload.title.strip().upper().replace(' ', '-')[:20]}",
+                    f"{payload.title.strip().lower().replace(' ', '-')}",
                     payload.title.strip(),
                     payload.description,
                     payload.price_etb,
+                    "ETB",
                     payload.stock_qty,
-                    payload.image_url,
                 ),
             )
             row = cur.fetchone()
