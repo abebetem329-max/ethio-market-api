@@ -36,7 +36,7 @@ def _ensure_order_tables(cur):
         """
         CREATE TABLE IF NOT EXISTS orders (
             id BIGSERIAL PRIMARY KEY,
-            user_id UUID NOT NULL,
+            user_id TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'pending',
             total_etb NUMERIC(12, 2) NOT NULL DEFAULT 0,
             shipping_address TEXT,
@@ -46,13 +46,17 @@ def _ensure_order_tables(cur):
         );
         """
     )
+    cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS user_id TEXT;")
+    cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_address TEXT;")
+    cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS notes TEXT;")
+    cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();")
     cur.execute(
         """
         CREATE TABLE IF NOT EXISTS order_items (
             id BIGSERIAL PRIMARY KEY,
             order_id BIGINT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
-            product_id BIGINT NOT NULL REFERENCES products(id),
-            vendor_id BIGINT NOT NULL,
+            product_id TEXT NOT NULL,
+            vendor_id TEXT NOT NULL,
             title_snapshot TEXT NOT NULL,
             unit_price_etb NUMERIC(12, 2) NOT NULL,
             quantity INTEGER NOT NULL CHECK (quantity > 0),
