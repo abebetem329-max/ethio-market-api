@@ -49,6 +49,7 @@ def _ensure_order_tables(cur):
     cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS user_id TEXT;")
     cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_address TEXT;")
     cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS notes TEXT;")
+    cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS total_etb NUMERIC(12, 2) NOT NULL DEFAULT 0;")
     cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();")
     cur.execute(
         """
