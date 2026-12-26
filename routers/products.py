@@ -56,15 +56,15 @@ def list_products(
             rows = cur.fetchall()
     return [
         {
-            "id": str(r[0]),
-            "vendor_id": str(r[1]),
-            "category_id": str(r[2]) if r[2] else None,
-            "title": r[3],
-            "description": r[4],
-            "price_etb": float(r[5]),
-            "stock_qty": r[6],
-            "image_url": r[7],
-            "is_active": r[8],
+            "id": str(r["id"]),
+            "vendor_id": str(r["vendor_id"]),
+            "category_id": str(r["category_id"]) if r["category_id"] else None,
+            "title": r["title"],
+            "description": r["description"],
+            "price_etb": float(r["price_etb"]),
+            "stock_qty": r["stock_qty"],
+            "image_url": r["image_url"],
+            "is_active": r["is_active"],
         }
         for r in rows
     ]
@@ -81,7 +81,7 @@ def create_product(payload: ProductCreate, current_user=Depends(get_current_user
             vendor = cur.fetchone()
             if not vendor:
                 raise HTTPException(status_code=400, detail="Create a vendor profile first")
-            vendor_id = vendor[0]
+            vendor_id = vendor["id"]
 
             cur.execute(
                 """
@@ -102,11 +102,11 @@ def create_product(payload: ProductCreate, current_user=Depends(get_current_user
             row = cur.fetchone()
         conn.commit()
     return {
-        "id": str(row[0]),
-        "vendor_id": str(row[1]),
-        "category_id": str(row[2]) if row[2] else None,
-        "title": row[3],
-        "price_etb": float(row[4]),
-        "stock_qty": row[5],
-        "is_active": row[6],
+        "id": str(row["id"]),
+        "vendor_id": str(row["vendor_id"]),
+        "category_id": str(row["category_id"]) if row["category_id"] else None,
+        "title": row["title"],
+        "price_etb": float(row["description"]),
+        "stock_qty": row["price_etb"],
+        "is_active": row["stock_qty"],
     }
