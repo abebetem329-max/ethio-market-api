@@ -69,7 +69,7 @@ def _ensure_order_tables(cur):
 def _fetch_order_with_items(cur, order_id: int):
     cur.execute(
         """
-        SELECT id, user_id, status, total_etb, shipping_address, notes, created_at, updated_at
+        SELECT id, user_id, status, total_etb, created_at, updated_at
         FROM orders
         WHERE id = %s
         """,
@@ -96,8 +96,6 @@ def _fetch_order_with_items(cur, order_id: int):
         "user_id": str(order["user_id"]),
         "status": order["status"],
         "total_etb": float(order["total_etb"]),
-        "shipping_address": order.get("shipping_address"),
-        "notes": order.get("notes"),
         "created_at": order["created_at"].isoformat()
         if isinstance(order["created_at"], datetime)
         else str(order["created_at"]),
