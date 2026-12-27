@@ -1,3 +1,46 @@
+
+def _insert_order_item_dynamically(cur, order_id, product_id, vendor_id, title, unit_price, quantity, line_total):
+    cur.execute(
+        """
+        SELECT column_name, data_type, is_nullable, column_default, is_identity, is_generated
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'order_items'
+        """
+    )
+    cols = {r["column_name"]: r for r in cur.fetchall()}
+    candidates = {
+        "order_id": order_id,
+        "product_id": str(product_id),
+        "vendor_id": str(vendor_id),
+        "product_title": title,
+        "title": title,
+        "title_snapshot": title,
+        "unit_price": unit_price,
+        "unit_price_etb": unit_price,
+        "price": unit_price,
+        "quantity": quantity,
+        "line_total": line_total,
+        "line_total_etb": line_total,
+        "total": line_total,
+    }
+    insert_cols, insert_vals = [], []
+    for k, v in candidates.items():
+        if k in cols and cols[k].get("is_generated") != "ALWAYS":
+            insert_cols.append(k)
+            insert_vals.append(v)
+    for k, meta in cols.items():
+        if k in insert_cols or k == "id":
+            continue
+        if meta.get("is_identity") == "YES" or meta.get("is_generated") == "ALWAYS":
+            continue
+        if meta["is_nullable"] == "NO" and meta["column_default"] is None:
+            dt = (meta["data_type"] or "").lower()
+            fallback = 0 if any(t in dt for t in ("int", "numeric", "decimal", "double", "real")) else ""
+            insert_cols.append(k)
+            insert_vals.append(fallback)
+    placeholders = ", ".join(["%s"] * len(insert_cols))
+    cur.execute(f"INSERT INTO order_items ({', '.join(insert_cols)}) VALUES ({placeholders})", tuple(insert_vals))
+
 from datetime import datetime, timezone
 from typing import Optional
 import uuid
