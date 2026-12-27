@@ -154,6 +154,38 @@ def init_payment(payload: PaymentInitRequest, current_user=Depends(get_current_u
     return _format_payment(payment)
 
 
+@router.post("/payments/chapa/webhook")
+async def chapa_webhook(
+    request: Request,
+    chapa_signature: Optional[str] = Header(default=None, alias="Chapa-Signature"),
+    x_chapa_signature: Optional[str] = Header(default=None, alias="x-chapa-signature"),
+):
+    raw_body = await request.body()
+    if not _verify_chapa_signature(raw_body, chapa_signature, x_chapa_signature):
+        raise HTTPException(status_code=401, detail="Invalid Chapa webhook signature")
+    payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    tx_ref = str(payload.get("tx_ref") or (payload.get("data") or {}).get("tx_ref") or "").strip()
+    if not tx_ref:
+        raise HTTPException(status_code=400, detail="Missing tx_ref in webhook payload")
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            _ensure_payments_table(cur)
+            cur.execute("SELECT * FROM payments WHERE tx_ref = %s", (tx_ref,))
+            payment = cur.fetchone()
+            if not payment:
+                raise HTTPException(status_code=404, detail="Payment not found for tx_ref")
+            now_utc = datetime.now(timezone.utc)
+            verified = _chapa_verify_tx(tx_ref)
+            event_status = str(payload.get("status") or payload.get("event") or "").lower()
+            new_status = "paid" if (verified is True or (verified is None and ("success" in event_status or "paid" in event_status))) else "failed"
+            if payment["status"] != "paid":
+                cur.execute("UPDATE payments SET status = %s, updated_at = %s WHERE tx_ref = %s RETURNING *", (new_status, now_utc, tx_ref))
+                payment = cur.fetchone()
+                if new_status == "paid":
+                    cur.execute("UPDATE orders SET status = 'confirmed', updated_at = %s WHERE id = %s AND status = 'pending'", (now_utc, payment["order_id"]))
+        conn.commit()
+    return {"received": True, "tx_ref": tx_ref, "status": payment["status"]}
+
 @router.get("/payments/{order_id}")
 def get_order_payments(order_id: int, current_user=Depends(get_current_user)):
     user_id, role = _user_id_and_role(current_user)
