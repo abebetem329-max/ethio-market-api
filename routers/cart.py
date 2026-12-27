@@ -1,0 +1,175 @@
+from datetime import datetime, timezone
+from typing import Optional
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from database import get_conn
+from deps import get_current_user
+from routers.orders import (
+    _ensure_order_tables,
+    _fetch_order_with_items,
+    _insert_order_dynamically,
+    _user_id_and_role,
+)
+
+router = APIRouter(tags=["Cart"])
+
+
+class CartItemAdd(BaseModel):
+    product_id: str
+    quantity: int = Field(default=1, gt=0)
+
+
+class CartItemUpdate(BaseModel):
+    quantity: int = Field(..., gt=0)
+
+
+class CartCheckoutRequest(BaseModel):
+    shipping_address: Optional[str] = None
+    notes: Optional[str] = None
+
+
+def _ensure_cart_table(cur):
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS cart_items (
+            id BIGSERIAL PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            product_id TEXT NOT NULL,
+            quantity INTEGER NOT NULL CHECK (quantity > 0),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE (user_id, product_id)
+        );
+        """
+    )
+
+
+def _build_cart_response(cur, user_id: str):
+    cur.execute(
+        """
+        SELECT ci.id, ci.product_id, ci.quantity, ci.updated_at,
+               p.title, p.price, p.stock_quantity, p.is_active, p.vendor_id
+        FROM cart_items ci
+        LEFT JOIN products p ON p.id::text = ci.product_id::text
+        WHERE ci.user_id = %s
+        ORDER BY ci.id ASC
+        """,
+        (user_id,),
+    )
+    rows = cur.fetchall()
+    items = []
+    subtotal = 0.0
+    for r in rows:
+        price = float(r["price"]) if r["price"] is not None else 0.0
+        qty = int(r["quantity"])
+        line_total = round(price * qty, 2)
+        subtotal = round(subtotal + line_total, 2)
+        items.append(
+            {
+                "id": str(r["id"]),
+                "product_id": str(r["product_id"]),
+                "title": r["title"],
+                "unit_price_etb": price,
+                "quantity": qty,
+                "line_total_etb": line_total,
+                "stock_quantity": int(r["stock_quantity"]) if r["stock_quantity"] is not None else 0,
+                "is_active": bool(r["is_active"]) if r["is_active"] is not None else False,
+            }
+        )
+    return {
+        "user_id": user_id,
+        "item_count": sum(i["quantity"] for i in items),
+        "subtotal_etb": subtotal,
+        "items": items,
+    }
+
+
+@router.get("/cart")
+def get_cart(current_user=Depends(get_current_user)):
+    user_id, _role = _user_id_and_role(current_user)
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            _ensure_cart_table(cur)
+            return _build_cart_response(cur, user_id)
+
+
+@router.post("/cart/items", status_code=201)
+def add_cart_item(payload: CartItemAdd, current_user=Depends(get_current_user)):
+    user_id, _role = _user_id_and_role(current_user)
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            _ensure_cart_table(cur)
+            cur.execute(
+                "SELECT id, stock_quantity, is_active FROM products WHERE id::text = %s",
+                (payload.product_id,),
+            )
+            product = cur.fetchone()
+            if not product or not product["is_active"]:
+                raise HTTPException(status_code=404, detail="Product not found or inactive")
+            cur.execute(
+                "SELECT id, quantity FROM cart_items WHERE user_id = %s AND product_id = %s",
+                (user_id, payload.product_id),
+            )
+            existing = cur.fetchone()
+            new_qty = payload.quantity + (int(existing["quantity"]) if existing else 0)
+            if int(product["stock_quantity"]) < new_qty:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Insufficient stock (available: {product['stock_quantity']})",
+                )
+            now_utc = datetime.now(timezone.utc)
+            if existing:
+                cur.execute(
+                    "UPDATE cart_items SET quantity = %s, updated_at = %s WHERE id = %s",
+                    (new_qty, now_utc, existing["id"]),
+                )
+            else:
+                cur.execute(
+                    "INSERT INTO cart_items (user_id, product_id, quantity, created_at, updated_at) VALUES (%s, %s, %s, %s, %s)",
+                    (user_id, payload.product_id, payload.quantity, now_utc, now_utc),
+                )
+            result = _build_cart_response(cur, user_id)
+        conn.commit()
+    return result
+
+
+@router.patch("/cart/items/{item_id}")
+def update_cart_item(item_id: int, payload: CartItemUpdate, current_user=Depends(get_current_user)):
+    user_id, _role = _user_id_and_role(current_user)
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            _ensure_cart_table(cur)
+            cur.execute(
+                "SELECT id, product_id FROM cart_items WHERE id = %s AND user_id = %s",
+                (item_id, user_id),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Cart item not found")
+            cur.execute(
+                "UPDATE cart_items SET quantity = %s, updated_at = %s WHERE id = %s",
+                (payload.quantity, datetime.now(timezone.utc), item_id),
+            )
+            result = _build_cart_response(cur, user_id)
+        conn.commit()
+    return result
+
+
+@router.delete("/cart/items/{item_id}")
+def delete_cart_item(item_id: int, current_user=Depends(get_current_user)):
+    user_id, _role = _user_id_and_role(current_user)
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            _ensure_cart_table(cur)
+            cur.execute(
+                "DELETE FROM cart_items WHERE id = %s AND user_id = %s RETURNING id",
+                (item_id, user_id),
+            )
+            if not cur.fetchone():
+                raise HTTPException(status_code=404, detail="Cart item not found")
+            result = _build_cart_response(cur, user_id)
+        conn.commit()
+    return result
