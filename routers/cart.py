@@ -173,3 +173,52 @@ def delete_cart_item(item_id: int, current_user=Depends(get_current_user)):
             result = _build_cart_response(cur, user_id)
         conn.commit()
     return result
+
+
+@router.post("/cart/checkout", status_code=201)
+def checkout_cart(payload: CartCheckoutRequest, current_user=Depends(get_current_user)):
+    user_id, _role = _user_id_and_role(current_user)
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            _ensure_cart_table(cur)
+            _ensure_order_tables(cur)
+            cur.execute("SELECT product_id, quantity FROM cart_items WHERE user_id = %s ORDER BY id ASC", (user_id,))
+            cart_rows = cur.fetchall()
+            if not cart_rows:
+                raise HTTPException(status_code=400, detail="Cart is empty")
+            resolved_items = []
+            total_etb = 0.0
+            for c_row in cart_rows:
+                cur.execute(
+                    "SELECT id, vendor_id, title, price, stock_quantity, is_active FROM products WHERE id::text = %s FOR UPDATE",
+                    (str(c_row["product_id"]),),
+                )
+                product = cur.fetchone()
+                if not product or not product["is_active"]:
+                    raise HTTPException(status_code=404, detail=f"Product {c_row['product_id']} not found or inactive")
+                qty = int(c_row["quantity"])
+                if int(product["stock_quantity"]) < qty:
+                    raise HTTPException(status_code=400, detail=f"Insufficient stock for '{product['title']}'")
+                unit_price = float(product["price"])
+                line_total = round(unit_price * qty, 2)
+                total_etb = round(total_etb + line_total, 2)
+                resolved_items.append({
+                    "product_id": product["id"],
+                    "vendor_id": product["vendor_id"],
+                    "title": product["title"],
+                    "unit_price": unit_price,
+                    "quantity": qty,
+                    "line_total": line_total,
+                })
+            order_number = f"ORD-{uuid.uuid4().hex[:10].upper()}"
+            order_id = _insert_order_dynamically(cur, user_id, total_etb, payload.shipping_address, payload.notes, order_number)
+            for r_item in resolved_items:
+                cur.execute(
+                    "INSERT INTO order_items (order_id, product_id, vendor_id, title_snapshot, unit_price_etb, quantity, line_total_etb) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                    (order_id, str(r_item["product_id"]), str(r_item["vendor_id"]), r_item["title"], r_item["unit_price"], r_item["quantity"], r_item["line_total"]),
+                )
+                cur.execute("UPDATE products SET stock_quantity = stock_quantity - %s WHERE id = %s", (r_item["quantity"], r_item["product_id"]))
+            cur.execute("DELETE FROM cart_items WHERE user_id = %s", (user_id,))
+            order_obj = _fetch_order_with_items(cur, order_id)
+        conn.commit()
+    return order_obj
