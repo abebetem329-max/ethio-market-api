@@ -84,6 +84,19 @@ def _ensure_order_tables(cur):
         """
     )
 
+    for stmt in [
+        "ALTER TABLE order_items ADD COLUMN IF NOT EXISTS title_snapshot TEXT NOT NULL DEFAULT '';",
+        "ALTER TABLE order_items ADD COLUMN IF NOT EXISTS unit_price_etb NUMERIC(12, 2) NOT NULL DEFAULT 0;",
+        "ALTER TABLE order_items ADD COLUMN IF NOT EXISTS line_total_etb NUMERIC(12, 2) NOT NULL DEFAULT 0;",
+        "ALTER TABLE order_items ALTER COLUMN title_snapshot SET DEFAULT '';",
+        "ALTER TABLE order_items ALTER COLUMN unit_price_etb SET DEFAULT 0;",
+        "ALTER TABLE order_items ALTER COLUMN line_total_etb SET DEFAULT 0;",
+    ]:
+        try:
+            cur.execute(stmt)
+        except Exception:
+            pass
+
 
 def _insert_order_dynamically(cur, user_id: str, total_etb: float, shipping_address: Optional[str], notes: Optional[str], order_number: str) -> int:
     cur.execute(
