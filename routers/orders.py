@@ -227,4 +227,255 @@ def _insert_order_item_dynamically(cur, order_id: int, r_item: dict):
     placeholders = ", ".join(["%s"] * len(insert_cols))
     col_sql = ", ".join(insert_cols)
     cur.execute(
-        _insert_order_item_dynamically(cur, order_id, r_item["product_id"], r_item["vendor_id"], r_item["title"], r_item["unit_price"], r_item["quantity"], r_item["line_total"])
+        f"INSERT INTO order_items ({col_sql}) VALUES ({placeholders})",
+        tuple(insert_vals),
+    )
+
+
+def _fetch_order_with_items(cur, order_id: int):
+    cur.execute("SELECT * FROM orders WHERE id = %s", (order_id,))
+    order = cur.fetchone()
+    if not order:
+        return None
+
+    cur.execute(
+        """
+        SELECT id, order_id, product_id, vendor_id, title_snapshot,
+               unit_price_etb, quantity, line_total_etb
+        FROM order_items
+        WHERE order_id = %s
+        ORDER BY id ASC
+        """,
+        (order_id,),
+    )
+    items = cur.fetchall()
+
+    created_at = order.get("created_at")
+    updated_at = order.get("updated_at")
+    raw_total = order.get("total_etb")
+    if raw_total is None:
+        raw_total = order.get("total", 0)
+
+    return {
+        "id": str(order["id"]),
+        "order_number": order.get("order_number"),
+        "user_id": str(order.get("user_id") or order.get("buyer_id") or order.get("customer_id") or ""),
+        "status": order.get("status", "pending"),
+        "subtotal": float(order["subtotal"]) if order.get("subtotal") is not None else float(raw_total or 0),
+        "total_etb": float(raw_total or 0),
+        "shipping_address": order.get("shipping_address"),
+        "notes": order.get("notes"),
+        "created_at": created_at.isoformat() if isinstance(created_at, datetime) else str(created_at or ""),
+        "updated_at": updated_at.isoformat() if isinstance(updated_at, datetime) else str(updated_at or ""),
+        "items": [
+            {
+                "id": str(item["id"]),
+                "product_id": str(item["product_id"]),
+                "vendor_id": str(item["vendor_id"]),
+                "title": item["title_snapshot"],
+                "unit_price_etb": float(item["unit_price_etb"]),
+                "quantity": item["quantity"],
+                "line_total_etb": float(item["line_total_etb"]),
+            }
+            for item in items
+        ],
+    }
+
+
+@router.post("/orders", status_code=201)
+def create_order(payload: OrderCreate, current_user=Depends(get_current_user)):
+    user_id, _role = _user_id_and_role(current_user)
+
+    try:
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                _ensure_order_tables(cur)
+
+                resolved_items = []
+                total_etb = 0.0
+
+                for item in payload.items:
+                    cur.execute(
+                        """
+                        SELECT id, vendor_id, title, price, stock_quantity, is_active
+                        FROM products
+                        WHERE id = %s
+                        FOR UPDATE
+                        """,
+                        (item.product_id,),
+                    )
+                    product = cur.fetchone()
+                    if not product or not product["is_active"]:
+                        raise HTTPException(
+                            status_code=404,
+                            detail=f"Product {item.product_id} not found or inactive",
+                        )
+
+                    stock_qty = int(product["stock_quantity"])
+                    if stock_qty < item.quantity:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Insufficient stock for '{product['title']}' (available: {stock_qty})",
+                        )
+
+                    unit_price = float(product["price"])
+                    line_total = round(unit_price * item.quantity, 2)
+                    total_etb = round(total_etb + line_total, 2)
+
+                    resolved_items.append(
+                        {
+                            "product_id": product["id"],
+                            "vendor_id": product["vendor_id"],
+                            "title": product["title"],
+                            "unit_price": unit_price,
+                            "quantity": item.quantity,
+                            "line_total": line_total,
+                        }
+                    )
+
+                order_number = f"ORD-{uuid.uuid4().hex[:10].upper()}"
+                order_id = _insert_order_dynamically(
+                    cur=cur,
+                    user_id=user_id,
+                    total_etb=total_etb,
+                    shipping_address=payload.shipping_address,
+                    notes=payload.notes,
+                    order_number=order_number,
+                )
+
+                for r_item in resolved_items:
+                    _insert_order_item_dynamically(cur, order_id, r_item)
+                    cur.execute(
+                        """
+                        UPDATE products
+                        SET stock_quantity = stock_quantity - %s
+                        WHERE id = %s
+                        """,
+                        (r_item["quantity"], r_item["product_id"]),
+                    )
+
+                result = _fetch_order_with_items(cur, order_id)
+            conn.commit()
+        return result
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to create order: {exc}") from exc
+
+
+@router.get("/orders")
+def list_orders(
+    status: Optional[str] = Query(default=None),
+    current_user=Depends(get_current_user),
+):
+    user_id, role = _user_id_and_role(current_user)
+
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            _ensure_order_tables(cur)
+
+            if role == "admin":
+                sql = "SELECT id FROM orders WHERE 1=1"
+                params = []
+            elif role == "vendor":
+                sql = """
+                    SELECT DISTINCT o.id
+                    FROM orders o
+                    JOIN order_items oi ON oi.order_id = o.id
+                    JOIN vendors v ON v.id::text = oi.vendor_id::text
+                    WHERE (o.user_id::text = %s OR v.user_id::text = %s)
+                """
+                params = [user_id, user_id]
+            else:
+                sql = "SELECT id FROM orders WHERE user_id::text = %s"
+                params = [user_id]
+
+            if status:
+                sql += " AND status = %s"
+                params.append(status.strip().lower())
+
+            sql += " ORDER BY id DESC"
+            cur.execute(sql, params)
+            order_ids = [r["id"] for r in cur.fetchall()]
+
+            orders = []
+            for oid in order_ids:
+                order_obj = _fetch_order_with_items(cur, oid)
+                if order_obj:
+                    orders.append(order_obj)
+
+    return orders
+
+
+@router.get("/orders/{order_id}")
+def get_order(order_id: int, current_user=Depends(get_current_user)):
+    user_id, role = _user_id_and_role(current_user)
+
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            _ensure_order_tables(cur)
+            order_obj = _fetch_order_with_items(cur, order_id)
+            if not order_obj:
+                raise HTTPException(status_code=404, detail="Order not found")
+
+            is_owner = order_obj["user_id"] == user_id
+            is_vendor_in_order = False
+            if role == "vendor" and not is_owner:
+                cur.execute(
+                    """
+                    SELECT 1
+                    FROM order_items oi
+                    JOIN vendors v ON v.id::text = oi.vendor_id::text
+                    WHERE oi.order_id = %s AND v.user_id::text = %s
+                    LIMIT 1
+                    """,
+                    (order_id, user_id),
+                )
+                is_vendor_in_order = cur.fetchone() is not None
+
+            if role != "admin" and not is_owner and not is_vendor_in_order:
+                raise HTTPException(status_code=403, detail="Not allowed to view this order")
+
+    return order_obj
+
+
+@router.patch("/orders/{order_id}/status")
+def update_order_status(
+    order_id: int,
+    payload: OrderStatusUpdate,
+    current_user=Depends(get_current_user),
+):
+    user_id, role = _user_id_and_role(current_user)
+    new_status = payload.status.strip().lower()
+    allowed_statuses = {"pending", "confirmed", "shipped", "delivered", "cancelled"}
+    if new_status not in allowed_statuses:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid status. Allowed: {sorted(allowed_statuses)}",
+        )
+
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            _ensure_order_tables(cur)
+            cur.execute("SELECT id, user_id, status FROM orders WHERE id = %s", (order_id,))
+            order = cur.fetchone()
+            if not order:
+                raise HTTPException(status_code=404, detail="Order not found")
+
+            is_owner = str(order["user_id"]) == user_id
+            if role not in ("admin", "vendor") and not (is_owner and new_status == "cancelled"):
+                raise HTTPException(status_code=403, detail="Not allowed to update order status")
+
+            now_utc = datetime.now(timezone.utc)
+            cur.execute(
+                """
+                UPDATE orders
+                SET status = %s, updated_at = %s
+                WHERE id = %s
+                """,
+                (new_status, now_utc, order_id),
+            )
+            updated = _fetch_order_with_items(cur, order_id)
+        conn.commit()
+
+    return updated
