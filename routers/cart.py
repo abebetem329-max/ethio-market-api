@@ -1,3 +1,51 @@
+from datetime import datetime, timezone
+from typing import Optional
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from database import get_conn
+from deps import get_current_user
+from routers.orders import (
+    _ensure_order_tables,
+    _fetch_order_with_items,
+    _insert_order_dynamically,
+    _user_id_and_role,
+)
+
+router = APIRouter(tags=["Cart"])
+
+
+class CartItemAdd(BaseModel):
+    product_id: str
+    quantity: int = Field(default=1, gt=0)
+
+
+class CartItemUpdate(BaseModel):
+    quantity: int = Field(..., gt=0)
+
+
+class CartCheckoutRequest(BaseModel):
+    shipping_address: Optional[str] = None
+    notes: Optional[str] = None
+
+
+def _ensure_cart_table(cur):
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS cart_items (
+            id BIGSERIAL PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            product_id TEXT NOT NULL,
+            quantity INTEGER NOT NULL CHECK (quantity > 0),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE (user_id, product_id)
+        );
+        """
+    )
+
 
 def _insert_order_item_dynamically(cur, order_id, product_id, vendor_id, title, unit_price, quantity, line_total):
     cur.execute(
@@ -39,12 +87,7 @@ def _insert_order_item_dynamically(cur, order_id, product_id, vendor_id, title, 
             insert_cols.append(k)
             insert_vals.append(fallback)
     placeholders = ", ".join(["%s"] * len(insert_cols))
-    _insert_order_item_dynamically(
-        cur, order_id, r_item["product_id"], r_item["vendor_id"],
-        r_item["title"], r_item["unit_price"], r_item["quantity"], r_item["line_total"]
-    )
-        """
-    )
+    cur.execute(f"INSERT INTO order_items ({', '.join(insert_cols)}) VALUES ({placeholders})", tuple(insert_vals))
 
 
 def _build_cart_response(cur, user_id: str):
@@ -60,6 +103,7 @@ def _build_cart_response(cur, user_id: str):
         (user_id,),
     )
     rows = cur.fetchall()
+
     items = []
     subtotal = 0.0
     for r in rows:
@@ -79,6 +123,7 @@ def _build_cart_response(cur, user_id: str):
                 "is_active": bool(r["is_active"]) if r["is_active"] is not None else False,
             }
         )
+
     return {
         "user_id": user_id,
         "item_count": sum(i["quantity"] for i in items),
@@ -109,6 +154,7 @@ def add_cart_item(payload: CartItemAdd, current_user=Depends(get_current_user)):
             product = cur.fetchone()
             if not product or not product["is_active"]:
                 raise HTTPException(status_code=404, detail="Product not found or inactive")
+
             cur.execute(
                 "SELECT id, quantity FROM cart_items WHERE user_id = %s AND product_id = %s",
                 (user_id, payload.product_id),
@@ -120,6 +166,7 @@ def add_cart_item(payload: CartItemAdd, current_user=Depends(get_current_user)):
                     status_code=400,
                     detail=f"Insufficient stock (available: {product['stock_quantity']})",
                 )
+
             now_utc = datetime.now(timezone.utc)
             if existing:
                 cur.execute(
@@ -128,7 +175,10 @@ def add_cart_item(payload: CartItemAdd, current_user=Depends(get_current_user)):
                 )
             else:
                 cur.execute(
-                    "INSERT INTO cart_items (user_id, product_id, quantity, created_at, updated_at) VALUES (%s, %s, %s, %s, %s)",
+                    """
+                    INSERT INTO cart_items (user_id, product_id, quantity, created_at, updated_at)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
                     (user_id, payload.product_id, payload.quantity, now_utc, now_utc),
                 )
             result = _build_cart_response(cur, user_id)
@@ -149,6 +199,18 @@ def update_cart_item(item_id: int, payload: CartItemUpdate, current_user=Depends
             row = cur.fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="Cart item not found")
+
+            cur.execute(
+                "SELECT stock_quantity FROM products WHERE id::text = %s",
+                (str(row["product_id"]),),
+            )
+            product = cur.fetchone()
+            if product and int(product["stock_quantity"]) < payload.quantity:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Insufficient stock (available: {product['stock_quantity']})",
+                )
+
             cur.execute(
                 "UPDATE cart_items SET quantity = %s, updated_at = %s WHERE id = %s",
                 (payload.quantity, datetime.now(timezone.utc), item_id),
@@ -182,42 +244,79 @@ def checkout_cart(payload: CartCheckoutRequest, current_user=Depends(get_current
         with conn.cursor() as cur:
             _ensure_cart_table(cur)
             _ensure_order_tables(cur)
-            cur.execute("SELECT product_id, quantity FROM cart_items WHERE user_id = %s ORDER BY id ASC", (user_id,))
+
+            cur.execute(
+                "SELECT product_id, quantity FROM cart_items WHERE user_id = %s ORDER BY id ASC",
+                (user_id,),
+            )
             cart_rows = cur.fetchall()
             if not cart_rows:
                 raise HTTPException(status_code=400, detail="Cart is empty")
+
             resolved_items = []
             total_etb = 0.0
             for c_row in cart_rows:
                 cur.execute(
-                    "SELECT id, vendor_id, title, price, stock_quantity, is_active FROM products WHERE id::text = %s FOR UPDATE",
+                    """
+                    SELECT id, vendor_id, title, price, stock_quantity, is_active
+                    FROM products
+                    WHERE id::text = %s
+                    FOR UPDATE
+                    """,
                     (str(c_row["product_id"]),),
                 )
                 product = cur.fetchone()
                 if not product or not product["is_active"]:
-                    raise HTTPException(status_code=404, detail=f"Product {c_row['product_id']} not found or inactive")
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Product {c_row['product_id']} not found or inactive",
+                    )
                 qty = int(c_row["quantity"])
                 if int(product["stock_quantity"]) < qty:
-                    raise HTTPException(status_code=400, detail=f"Insufficient stock for '{product['title']}'")
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Insufficient stock for '{product['title']}'",
+                    )
                 unit_price = float(product["price"])
                 line_total = round(unit_price * qty, 2)
                 total_etb = round(total_etb + line_total, 2)
-                resolved_items.append({
-                    "product_id": product["id"],
-                    "vendor_id": product["vendor_id"],
-                    "title": product["title"],
-                    "unit_price": unit_price,
-                    "quantity": qty,
-                    "line_total": line_total,
-                })
-            order_number = f"ORD-{uuid.uuid4().hex[:10].upper()}"
-            order_id = _insert_order_dynamically(cur, user_id, total_etb, payload.shipping_address, payload.notes, order_number)
-            for r_item in resolved_items:
-                cur.execute(
-                    "INSERT INTO order_items (order_id, product_id, vendor_id, title_snapshot, unit_price_etb, quantity, line_total_etb) VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                    (order_id, str(r_item["product_id"]), str(r_item["vendor_id"]), r_item["title"], r_item["unit_price"], r_item["quantity"], r_item["line_total"]),
+                resolved_items.append(
+                    {
+                        "product_id": product["id"],
+                        "vendor_id": product["vendor_id"],
+                        "title": product["title"],
+                        "unit_price": unit_price,
+                        "quantity": qty,
+                        "line_total": line_total,
+                    }
                 )
-                cur.execute("UPDATE products SET stock_quantity = stock_quantity - %s WHERE id = %s", (r_item["quantity"], r_item["product_id"]))
+
+            order_number = f"ORD-{uuid.uuid4().hex[:10].upper()}"
+            order_id = _insert_order_dynamically(
+                cur=cur,
+                user_id=user_id,
+                total_etb=total_etb,
+                shipping_address=payload.shipping_address,
+                notes=payload.notes,
+                order_number=order_number,
+            )
+
+            for r_item in resolved_items:
+                _insert_order_item_dynamically(
+                    cur,
+                    order_id,
+                    r_item["product_id"],
+                    r_item["vendor_id"],
+                    r_item["title"],
+                    r_item["unit_price"],
+                    r_item["quantity"],
+                    r_item["line_total"],
+                )
+                cur.execute(
+                    "UPDATE products SET stock_quantity = stock_quantity - %s WHERE id = %s",
+                    (r_item["quantity"], r_item["product_id"]),
+                )
+
             cur.execute("DELETE FROM cart_items WHERE user_id = %s", (user_id,))
             order_obj = _fetch_order_with_items(cur, order_id)
         conn.commit()
