@@ -165,6 +165,73 @@ def _insert_order_dynamically(cur, user_id: str, total_etb: float, shipping_addr
     return int(row["id"]) if isinstance(row, dict) else int(row[0])
 
 
+
+def _insert_order_item_dynamically(cur, order_id: int, r_item: dict):
+    cur.execute(
+        """
+        SELECT column_name, data_type, is_nullable, column_default, is_identity, is_generated
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'order_items'
+        """
+    )
+    cols = {r["column_name"]: r for r in cur.fetchall()}
+
+    candidate_values = {
+        "order_id": order_id,
+        "product_id": str(r_item["product_id"]),
+        "vendor_id": str(r_item["vendor_id"]),
+        "title_snapshot": r_item["title"],
+        "product_title": r_item["title"],
+        "title": r_item["title"],
+        "name": r_item["title"],
+        "unit_price_etb": r_item["unit_price"],
+        "unit_price": r_item["unit_price"],
+        "price": r_item["unit_price"],
+        "quantity": r_item["quantity"],
+        "qty": r_item["quantity"],
+        "line_total_etb": r_item["line_total"],
+        "line_total": r_item["line_total"],
+        "subtotal": r_item["line_total"],
+        "total": r_item["line_total"],
+    }
+
+    insert_cols = []
+    insert_vals = []
+
+    for col_name, val in candidate_values.items():
+        if col_name in cols:
+            meta = cols[col_name]
+            if meta.get("is_generated") == "ALWAYS":
+                continue
+            insert_cols.append(col_name)
+            insert_vals.append(val)
+
+    for col_name, meta in cols.items():
+        if col_name in insert_cols or col_name == "id":
+            continue
+        if meta.get("is_identity") == "YES" or meta.get("is_generated") == "ALWAYS":
+            continue
+        if meta["is_nullable"] == "NO" and meta["column_default"] is None:
+            dt = (meta["data_type"] or "").lower()
+            if any(t in dt for t in ("int", "numeric", "decimal", "double", "real")):
+                fallback = 0
+            elif "bool" in dt:
+                fallback = False
+            elif "timestamp" in dt or "date" in dt:
+                fallback = datetime.now(timezone.utc)
+            else:
+                fallback = ""
+            insert_cols.append(col_name)
+            insert_vals.append(fallback)
+
+    placeholders = ", ".join(["%s"] * len(insert_cols))
+    col_sql = ", ".join(insert_cols)
+    cur.execute(
+        f"INSERT INTO order_items ({col_sql}) VALUES ({placeholders})",
+        tuple(insert_vals),
+    )
+
+
 def _fetch_order_with_items(cur, order_id: int):
     cur.execute("SELECT * FROM orders WHERE id = %s", (order_id,))
     order = cur.fetchone()
@@ -277,24 +344,7 @@ def create_order(payload: OrderCreate, current_user=Depends(get_current_user)):
                 )
 
                 for r_item in resolved_items:
-                    cur.execute(
-                        """
-                        INSERT INTO order_items (
-                            order_id, product_id, vendor_id, title_snapshot,
-                            unit_price_etb, quantity, line_total_etb
-                        )
-                        VALUES (%s, %s, %s, %s, %s, %s, %s)
-                        """,
-                        (
-                            order_id,
-                            str(r_item["product_id"]),
-                            str(r_item["vendor_id"]),
-                            r_item["title"],
-                            r_item["unit_price"],
-                            r_item["quantity"],
-                            r_item["line_total"],
-                        ),
-                    )
+                    _insert_order_item_dynamically(cur, order_id, r_item)
                     cur.execute(
                         """
                         UPDATE products
