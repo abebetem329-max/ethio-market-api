@@ -73,7 +73,7 @@ def assign_delivery(payload: DeliveryAssignRequest, current_user=Depends(get_cur
             _ensure_order_tables(cur)
             _ensure_deliveries_table(cur)
 
-            cur.execute("SELECT id, shipping_address FROM orders WHERE id = %s", (payload.order_id,))
+            cur.execute("SELECT * FROM orders WHERE id = %s", (payload.order_id,))
             order = cur.fetchone()
             if not order:
                 raise HTTPException(status_code=404, detail="Order not found")
@@ -176,6 +176,7 @@ def update_delivery_status(
                     (now_utc, order_id),
                 )
             elif new_status == "delivered":
+                cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();")
                 cur.execute(
                     "UPDATE orders SET status = 'delivered', updated_at = %s WHERE id = %s",
                     (now_utc, order_id),
