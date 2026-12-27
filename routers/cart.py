@@ -39,53 +39,7 @@ def _insert_order_item_dynamically(cur, order_id, product_id, vendor_id, title, 
             insert_cols.append(k)
             insert_vals.append(fallback)
     placeholders = ", ".join(["%s"] * len(insert_cols))
-    cur.execute(f"INSERT INTO order_items ({', '.join(insert_cols)}) VALUES ({placeholders})", tuple(insert_vals))
-
-from datetime import datetime, timezone
-from typing import Optional
-import uuid
-
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
-
-from database import get_conn
-from deps import get_current_user
-from routers.orders import (
-    _ensure_order_tables,
-    _fetch_order_with_items,
-    _insert_order_dynamically,
-    _user_id_and_role,
-)
-
-router = APIRouter(tags=["Cart"])
-
-
-class CartItemAdd(BaseModel):
-    product_id: str
-    quantity: int = Field(default=1, gt=0)
-
-
-class CartItemUpdate(BaseModel):
-    quantity: int = Field(..., gt=0)
-
-
-class CartCheckoutRequest(BaseModel):
-    shipping_address: Optional[str] = None
-    notes: Optional[str] = None
-
-
-def _ensure_cart_table(cur):
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS cart_items (
-            id BIGSERIAL PRIMARY KEY,
-            user_id TEXT NOT NULL,
-            product_id TEXT NOT NULL,
-            quantity INTEGER NOT NULL CHECK (quantity > 0),
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            UNIQUE (user_id, product_id)
-        );
+    _insert_order_item_dynamically(cur, order_id, r_item["product_id"], r_item["vendor_id"], r_item["title"], r_item["unit_price"], r_item["quantity"], r_item["line_total"])
         """
     )
 
@@ -257,11 +211,4 @@ def checkout_cart(payload: CartCheckoutRequest, current_user=Depends(get_current
             order_id = _insert_order_dynamically(cur, user_id, total_etb, payload.shipping_address, payload.notes, order_number)
             for r_item in resolved_items:
                 cur.execute(
-                    "INSERT INTO order_items (order_id, product_id, vendor_id, title_snapshot, unit_price_etb, quantity, line_total_etb) VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                    (order_id, str(r_item["product_id"]), str(r_item["vendor_id"]), r_item["title"], r_item["unit_price"], r_item["quantity"], r_item["line_total"]),
-                )
-                cur.execute("UPDATE products SET stock_quantity = stock_quantity - %s WHERE id = %s", (r_item["quantity"], r_item["product_id"]))
-            cur.execute("DELETE FROM cart_items WHERE user_id = %s", (user_id,))
-            order_obj = _fetch_order_with_items(cur, order_id)
-        conn.commit()
-    return order_obj
+                    _insert_order_item_dynamically(cur, order_id, r_item["product_id"], r_item["vendor_id"], r_item["title"], r_item["unit_price"], r_item["quantity"], r_item["line_total"])
