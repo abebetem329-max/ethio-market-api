@@ -36,3 +36,6 @@ app.include_router(orders.router)
 app.include_router(cart.router)
 app.include_router(payments.router)
 app.include_router(vendor.router)
+
+app.include_router(affiliate.router)
+app.include_router(delivery.router)
