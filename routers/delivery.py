@@ -44,6 +44,17 @@ def _ensure_deliveries_table(cur):
         );
         """
     )
+    cur.execute("ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS tracking_code TEXT;")
+    cur.execute("ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS courier_name TEXT;")
+    cur.execute("ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS courier_phone TEXT;")
+    cur.execute("ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS pickup_address TEXT;")
+    cur.execute("ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS dropoff_address TEXT;")
+    cur.execute("ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'assigned';")
+    cur.execute("ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS notes TEXT;")
+    cur.execute("ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();")
+    cur.execute("ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();")
+    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_deliveries_tracking_code ON deliveries (tracking_code);")
+
 
 
 def _format_delivery(row):
