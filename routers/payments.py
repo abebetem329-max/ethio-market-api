@@ -41,6 +41,15 @@ def _ensure_payments_table(cur):
         """
     )
 
+    for stmt in (
+        "ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_status_check;",
+        "ALTER TABLE payments ADD CONSTRAINT payments_status_check CHECK (status IN ('pending', 'initiated', 'processing', 'held', 'paid', 'completed', 'failed', 'cancelled', 'refunded'));",
+    ):
+        try:
+            cur.execute(stmt)
+        except Exception:
+            pass
+
 
 def _insert_payment_dynamically(cur, order_id: int, user_id: str, provider: str, tx_ref: str, amount: float, reference: Optional[str], now_utc):
     cur.execute(
