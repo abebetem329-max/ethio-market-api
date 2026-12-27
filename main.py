@@ -1,5 +1,6 @@
 from fastapi import FastAPI, HTTPException
 from routers.auth import router as auth_router
+from routers import cart, payments, vendor
 from routers.vendors import router as vendors_router
 from routers.products import router as products_router
 from database import get_conn
