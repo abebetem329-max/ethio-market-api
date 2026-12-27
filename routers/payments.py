@@ -1,5 +1,11 @@
 from datetime import datetime, timezone
+import hashlib
+import hmac
+import json
+import os
 from typing import Optional
+import urllib.error
+import urllib.request
 import uuid
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -10,6 +16,13 @@ from deps import get_current_user
 from routers.orders import _ensure_order_tables, _user_id_and_role
 
 router = APIRouter(tags=["Payments"])
+
+CHAPA_SECRET_KEY = os.getenv("CHAPA_SECRET_KEY", "").strip()
+CHAPA_WEBHOOK_SECRET = os.getenv("CHAPA_WEBHOOK_SECRET", "").strip()
+CHAPA_CALLBACK_URL = os.getenv("CHAPA_CALLBACK_URL", "").strip()
+CHAPA_RETURN_URL = os.getenv("CHAPA_RETURN_URL", "").strip()
+CHAPA_INIT_URL = "https://api.chapa.co/v1/transaction/initialize"
+CHAPA_VERIFY_URL = "https://api.chapa.co/v1/transaction/verify"
 
 SUPPORTED_METHODS = {
     "chapa": {
@@ -45,6 +58,10 @@ class PaymentInitRequest(BaseModel):
     provider: str = Field(default="chapa", description="chapa, telebirr, cbe_birr, cod, or manual")
     reference: Optional[str] = None
     return_url: Optional[str] = None
+    email: Optional[str] = None
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    phone_number: Optional[str] = None
 
 
 class PaymentVerifyRequest(BaseModel):
@@ -71,11 +88,86 @@ def _ensure_payments_table(cur):
     )
 
 
-def _format_payment(row):
+def _chapa_initialize_checkout(payload, tx_ref, amount, user_email):
+    if not CHAPA_SECRET_KEY:
+        return None
+    body = {
+        "amount": f"{amount:.2f}",
+        "currency": "ETB",
+        "email": (payload.email or user_email or "buyer@ethiomarket.et").strip(),
+        "first_name": (payload.first_name or "Ethio").strip(),
+        "last_name": (payload.last_name or "Buyer").strip(),
+        "tx_ref": tx_ref,
+        "customization": {
+            "title": "Ethio Market",
+            "description": f"Order #{payload.order_id} payment",
+        },
+    }
+    if payload.phone_number:
+        body["phone_number"] = payload.phone_number.strip()
+    if CHAPA_CALLBACK_URL:
+        body["callback_url"] = CHAPA_CALLBACK_URL
+    return_url = (payload.return_url or CHAPA_RETURN_URL).strip()
+    if return_url:
+        body["return_url"] = return_url
+    req = urllib.request.Request(
+        CHAPA_INIT_URL,
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {CHAPA_SECRET_KEY}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            checkout_url = (data.get("data") or {}).get("checkout_url")
+            return str(checkout_url) if checkout_url else None
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
+        return None
+
+
+def _chapa_verify_tx(tx_ref):
+    if not CHAPA_SECRET_KEY or not tx_ref:
+        return None
+    req = urllib.request.Request(
+        f"{CHAPA_VERIFY_URL}/{tx_ref}",
+        headers={"Authorization": f"Bearer {CHAPA_SECRET_KEY}"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            status = str((data.get("data") or {}).get("status") or "").lower()
+            if status == "success":
+                return True
+            if status in {"failed", "cancelled", "expired"}:
+                return False
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
+        return None
+    return None
+
+
+def _verify_chapa_signature(raw_body, chapa_signature, x_signature):
+    if not CHAPA_WEBHOOK_SECRET:
+        return True
+    provided = (chapa_signature or x_signature or "").strip()
+    if not provided:
+        return False
+    expected_hex = hmac.new(
+        CHAPA_WEBHOOK_SECRET.encode("utf-8"),
+        raw_body,
+        hashlib.sha256,
+    ).hexdigest()
+    return hmac.compare_digest(provided.lower(), expected_hex.lower())
+
+
+def _format_payment(row, override_checkout_url=None):
     provider = row["provider"]
     tx_ref = row["tx_ref"]
     meta = SUPPORTED_METHODS.get(provider, SUPPORTED_METHODS["manual"])
-    checkout_url = (
+    checkout_url = override_checkout_url or (
         f"https://checkout.chapa.co/checkout/payment/{tx_ref}"
         if provider == "chapa"
         else None
@@ -138,6 +230,15 @@ def init_payment(payload: PaymentInitRequest, current_user=Depends(get_current_u
             tx_ref = f"PAY-{uuid.uuid4().hex[:12].upper()}"
             now_utc = datetime.now(timezone.utc)
 
+            if isinstance(current_user, dict):
+                user_email = str(current_user.get("email") or "")
+            else:
+                user_email = str(getattr(current_user, "email", "") or "")
+
+            live_checkout_url = None
+            if provider == "chapa":
+                live_checkout_url = _chapa_initialize_checkout(payload, tx_ref, amount, user_email)
+
             cur.execute(
                 """
                 INSERT INTO payments (
@@ -151,7 +252,7 @@ def init_payment(payload: PaymentInitRequest, current_user=Depends(get_current_u
             )
             payment = cur.fetchone()
         conn.commit()
-    return _format_payment(payment)
+    return _format_payment(payment, override_checkout_url=live_checkout_url)
 
 
 @router.post("/payments/chapa/webhook")
@@ -163,28 +264,65 @@ async def chapa_webhook(
     raw_body = await request.body()
     if not _verify_chapa_signature(raw_body, chapa_signature, x_chapa_signature):
         raise HTTPException(status_code=401, detail="Invalid Chapa webhook signature")
-    payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON webhook payload") from exc
+
     tx_ref = str(payload.get("tx_ref") or (payload.get("data") or {}).get("tx_ref") or "").strip()
     if not tx_ref:
         raise HTTPException(status_code=400, detail="Missing tx_ref in webhook payload")
+
+    event_status = str(payload.get("status") or payload.get("event") or "").lower()
+    verified = _chapa_verify_tx(tx_ref)
+    if verified is True:
+        new_status = "paid"
+    elif verified is False:
+        new_status = "failed"
+    elif "success" in event_status or "paid" in event_status:
+        new_status = "paid"
+    else:
+        new_status = "failed"
+
+    reference = str(
+        payload.get("reference")
+        or (payload.get("data") or {}).get("reference")
+        or tx_ref
+    )
+
     with get_conn() as conn:
         with conn.cursor() as cur:
+            _ensure_order_tables(cur)
             _ensure_payments_table(cur)
+
             cur.execute("SELECT * FROM payments WHERE tx_ref = %s", (tx_ref,))
             payment = cur.fetchone()
             if not payment:
                 raise HTTPException(status_code=404, detail="Payment not found for tx_ref")
+
             now_utc = datetime.now(timezone.utc)
-            verified = _chapa_verify_tx(tx_ref)
-            event_status = str(payload.get("status") or payload.get("event") or "").lower()
-            new_status = "paid" if (verified is True or (verified is None and ("success" in event_status or "paid" in event_status))) else "failed"
             if payment["status"] != "paid":
-                cur.execute("UPDATE payments SET status = %s, updated_at = %s WHERE tx_ref = %s RETURNING *", (new_status, now_utc, tx_ref))
+                cur.execute(
+                    """
+                    UPDATE payments
+                    SET status = %s, reference = COALESCE(%s, reference), updated_at = %s
+                    WHERE tx_ref = %s
+                    RETURNING *
+                    """,
+                    (new_status, reference, now_utc, tx_ref),
+                )
                 payment = cur.fetchone()
+
                 if new_status == "paid":
-                    cur.execute("UPDATE orders SET status = 'confirmed', updated_at = %s WHERE id = %s AND status = 'pending'", (now_utc, payment["order_id"]))
+                    cur.execute(
+                        "UPDATE orders SET status = 'confirmed', updated_at = %s WHERE id = %s AND status = 'pending'",
+                        (now_utc, payment["order_id"]),
+                    )
         conn.commit()
+
     return {"received": True, "tx_ref": tx_ref, "status": payment["status"]}
+
 
 @router.get("/payments/{order_id}")
 def get_order_payments(order_id: int, current_user=Depends(get_current_user)):
